@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Desk Buddy</title>
+<style>
+  :root { --bg:#fff6ec; --card:#ffffff; --ink:#3c2830; --muted:#9a7a6a; --accent:#5abea0; --warn:#ff6e5a; --line:#f0dcc8; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#1e1a1c; --card:#2a2427; --ink:#f5e9e0; --muted:#b39b8e; --line:#3d3437; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.4 system-ui, -apple-system, sans-serif; }
+  main { max-width:440px; margin:0 auto; padding:20px 16px 40px; }
+  h1 { font-size:22px; margin:4px 0 2px; }
+  .sub { color:var(--muted); margin:0 0 18px; font-size:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px; margin-bottom:14px; }
+  .card h2 { font-size:14px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 12px; }
+  button { font:inherit; border:0; border-radius:12px; padding:12px 10px; background:var(--line); color:var(--ink); cursor:pointer; }
+  button:disabled { opacity:.45; cursor:default; }
+  button.primary { background:var(--accent); color:#fff; font-weight:600; width:100%; padding:14px; }
+  button.stop { background:var(--warn); color:#fff; }
+  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  .grid4 { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; }
+  .row { display:flex; gap:8px; margin-top:8px; }
+  .row > * { flex:1; }
+  input { font:inherit; padding:11px; border-radius:12px; border:1px solid var(--line); background:var(--bg); color:var(--ink); width:100%; }
+  #status { font-weight:600; }
+  #log { font:12px ui-monospace, monospace; color:var(--muted); white-space:pre-wrap; max-height:120px; overflow:auto; margin-top:10px; }
+  .warn { color:var(--warn); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Desk Buddy</h1>
+  <p class="sub">Sets the clock and break timer over Bluetooth.</p>
+
+  <div class="card">
+    <div id="status">Not connected</div>
+    <p id="support" class="sub" style="margin:6px 0 12px"></p>
+    <button id="connect" class="primary">Connect &amp; sync time</button>
+  </div>
+
+  <div class="card">
+    <h2>Break timer</h2>
+    <div class="grid">
+      <button data-cmd="B5">5 min</button>
+      <button data-cmd="B15">15 min</button>
+      <button data-cmd="B25">25 min</button>
+      <button data-cmd="B45">45 min</button>
+      <button data-cmd="B60">60 min</button>
+      <button data-cmd="B90">90 min</button>
+    </div>
+    <div class="row">
+      <input id="mins" type="number" min="1" max="600" placeholder="Custom minutes">
+      <button id="custom">Start</button>
+    </div>
+    <div class="row"><button class="stop" data-cmd="B0">Cancel timer</button></div>
+  </div>
+
+  <div class="card">
+    <h2>Preview moods</h2>
+    <div class="grid4">
+      <button data-cmd="M0">Night</button>
+      <button data-cmd="M1">Sleepy</button>
+      <button data-cmd="M2">Coffee</button>
+      <button data-cmd="M3">Focus</button>
+      <button data-cmd="M4">Lunch</button>
+      <button data-cmd="M5">Full</button>
+      <button data-cmd="M6">Yawny</button>
+      <button data-cmd="M7">Evening</button>
+    </div>
+    <div class="row">
+      <button data-cmd="D">Demo loop</button>
+      <button data-cmd="MA">Back to clock</button>
+    </div>
+    <div id="log"></div>
+  </div>
+</main>
+<script>
+const NUS = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const RX  = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const TX  = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+let rx = null, device = null;
+const $ = s => document.querySelector(s);
+const log = m => { const l = $('#log'); l.textContent = (m + '\n' + l.textContent).slice(0, 2000); };
+const setStatus = m => $('#status').textContent = m;
+const buttons = () => document.querySelectorAll('button[data-cmd], #custom');
+const enable = on => buttons().forEach(b => b.disabled = !on);
+enable(false);
+
+if (!navigator.bluetooth) {
+  $('#support').innerHTML = '<span class="warn">This browser can\'t use Bluetooth.</span> Use Chrome on Android, Chrome or Edge on a computer, or the free <b>Bluefy</b> browser on iPhone.';
+  $('#connect').disabled = true;
+}
+
+async function send(cmd) {
+  if (!rx) return;
+  const data = new TextEncoder().encode(cmd + '\n');
+  try {
+    if (rx.properties.write) await rx.writeValueWithResponse(data);
+    else await rx.writeValueWithoutResponse(data);
+    log('> ' + cmd);
+  } catch (e) { log('! ' + e.message); }
+}
+
+function syncTime() {
+  const now = new Date();
+  send('T' + Math.floor(now.getTime() / 1000) + ',' + (-now.getTimezoneOffset()));
+}
+
+$('#connect').onclick = async () => {
+  try {
+    setStatus('Looking for Desk Buddy...');
+    device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'DeskBuddy' }], optionalServices: [NUS] });
+    device.addEventListener('gattserverdisconnected', () => { rx = null; enable(false); setStatus('Disconnected'); $('#connect').textContent = 'Reconnect & sync time'; });
+    const server = await device.gatt.connect();
+    const svc = await server.getPrimaryService(NUS);
+    rx = await svc.getCharacteristic(RX);
+    try {
+      const tx = await svc.getCharacteristic(TX);
+      await tx.startNotifications();
+      tx.addEventListener('characteristicvaluechanged', e => {
+        const msg = new TextDecoder().decode(e.target.value).trim();
+        if (msg) log('< ' + msg);
+      });
+    } catch (e) { /* replies are optional */ }
+    enable(true);
+    setStatus('Connected to ' + (device.name || 'Desk Buddy'));
+    syncTime();
+  } catch (e) {
+    setStatus('Not connected');
+    log('! ' + e.message);
+  }
+};
+
+document.querySelectorAll('button[data-cmd]').forEach(b => b.onclick = () => send(b.dataset.cmd));
+$('#custom').onclick = () => { const m = parseInt($('#mins').value, 10); if (m > 0) send('B' + m); };
+</script>
+</body>
+</html>
